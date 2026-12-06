@@ -78,6 +78,7 @@ class ScannerTests(unittest.TestCase):
                 status,_=ScannerRunner(tmp,REPO).run_gitleaks()
                 self.assertTrue(status.executed)
                 self.assertFalse(status.complete)
+                self.assertTrue(status.config_validated)
                 self.assertIn('.gitleaksignore',status.notes)
                 with redirect_stdout(io.StringIO()) as receipt:
                     code=main(['scan','--repo',REPO,'--path',tmp,'--scanners','gitleaks'])

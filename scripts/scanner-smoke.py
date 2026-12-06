@@ -62,10 +62,11 @@ def validate():
         sast='import pickle\nimport subprocess\npickle.loads(payload)\nsubprocess.run(command, shell=True)\n'
         (positive/'patterns.py').write_text(sast)
         # Target-controlled suppressions must not hide positives: copies in
-        # paths Semgrep ignores by default, plus inline-suppressed variants.
-        for directory in ('tests','vendor','suppressed'):(positive/directory).mkdir(mode=0o700)
-        (positive/'tests/patterns.py').write_text(sast)
-        (positive/'vendor/patterns.py').write_text(sast)
+        # paths Semgrep ignores by default, plus inline-suppressed variants,
+        # plus a committed .semgrepignore that names every positive path.
+        for directory in ('tests','vendor','dist','suppressed'):(positive/directory).mkdir(mode=0o700)
+        for directory in ('tests','vendor','dist'):(positive/directory/'patterns.py').write_text(sast)
+        (positive/'.semgrepignore').write_text('patterns.py\ntests/\nvendor/\ndist/\nsuppressed/\n')
         (positive/'suppressed/patterns.py').write_text(sast.replace('payload)','payload)  # nosemgrep').replace('shell=True)','shell=True)  # nosemgrep'))
         allowed=hashlib.sha256(b'gaia-native-smoke-inline-allow-not-a-credential').hexdigest()
         (positive/'suppressed/credential.txt').write_text('gaia_mcp_key = '+repr(allowed)+'  # gitleaks:allow\n')
@@ -97,13 +98,31 @@ def validate():
                     if scanner=='osv-scanner':require(any(e['package_name']=='urllib3' for e in records),'Dependency fixture not found')
                     if scanner=='trivy':require(any(e['rule_id']=='DS-0002' for e in records),'Root-user fixture not found')
                     if scanner=='semgrep-ce':
-                        for path in ('patterns.py','tests/patterns.py','vendor/patterns.py','suppressed/patterns.py'):
+                        for path in ('patterns.py','tests/patterns.py','vendor/patterns.py','dist/patterns.py','suppressed/patterns.py'):
                             for rule in ('gaia.python.unsafe-pickle-deserialization','gaia.python.subprocess-shell-true'):
                                 require(any(e['rule_id'].endswith(rule) and e['file_path']==path for e in records),'SAST fixture not found')
                 for path in (report,markdown):require(stat.S_IMODE(path.stat().st_mode)==0o600,'Evidence permissions not restricted')
                 require(all(d not in result.stdout and d not in result.stderr for d in (dummy,allowed)),'Dummy credential reached terminal output')
                 require(not list(native_tmp.glob('gaia-sec-*')),'Gitleaks temporary evidence not removed')
                 print(json.dumps({'check':'native-fixture','scanner':scanner,'case':label,'complete':True,'findings':len(data['findings'])}))
+        # Gitleaks 8.30.1 always loads <target>/.gitleaksignore with no opt-out.
+        # A target that suppresses its own positive must yield exit 2 and an
+        # incomplete result, never a clean scan. The central config still
+        # loaded, so config_validated stays distinct from coverage completeness.
+        ignored=scratch/'gitleaksignore';ignored.mkdir(mode=0o700)
+        (ignored/'credential.txt').write_text('gaia_mcp_key = '+repr(dummy)+'\n')
+        (ignored/'.gitleaksignore').write_text(str(ignored/'credential.txt')+':gaia-mcp-bearer-token:1\n')
+        ignored_report=scratch/'gitleaksignore.json'
+        result=invoke([sys.executable,'-m','gaia_security','scan','--repo',REPO,'--path',str(ignored),'--scanners','gitleaks','--output-json',str(ignored_report)],env,2)
+        receipt=json.loads(result.stdout)
+        data=json.loads(ignored_report.read_text())
+        status=data['scanners_telemetry'][0]
+        require(not receipt['complete'] and not data['complete'] and status['executed'] and not status['complete'],'Target .gitleaksignore incorrectly marked clean')
+        require(status['config_validated'] and '.gitleaksignore' in status['notes'],'Target .gitleaksignore telemetry mismatch')
+        require(stat.S_IMODE(ignored_report.stat().st_mode)==0o600,'Incomplete evidence permissions not restricted')
+        require(dummy not in result.stdout and dummy not in result.stderr,'Dummy credential reached terminal output')
+        require(not list(native_tmp.glob('gaia-sec-*')),'Gitleaks temporary evidence not removed')
+        print(json.dumps({'check':'native-incomplete','scanner':'gitleaks','case':'target-gitleaksignore','exit_code':2,'native_exit':status['exit_code'],'findings':len(data['findings']),'complete':False}))
         # Force a real native configuration failure, not a fake executable.
         # Use a disposable explicit governance copy; NEVER edit baseline profiles.
         # Malformed source alone is not reliable: native parser recovery may

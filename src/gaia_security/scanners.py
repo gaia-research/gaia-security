@@ -177,10 +177,13 @@ class ScannerRunner:
                 if bool(evidence) != (result.returncode == 1):
                     raise ValueError('Contradictory Gitleaks exit/report')
                 status.findings_count = len(evidence)
+                # config_validated means the central profile loaded and the
+                # native run succeeded; completeness is judged separately.
+                status.config_validated = True
                 if target_ignore:
                     status.notes = 'Target-controlled .gitleaksignore present; suppression is not governed: incomplete coverage'
                 else:
-                    status.complete = status.config_validated = True
+                    status.complete = True
                 return status, evidence
             except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired):
                 status.notes = 'Scanner/report failure; incomplete coverage'
