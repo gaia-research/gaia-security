@@ -84,3 +84,65 @@ None. F1, F2 and F3 all reproduced and were remediated.
 ## Owner decisions
 - **`.gitleaksignore` policy (Marco).** The recommended default implemented here is fail-closed: a target-root `.gitleaksignore` makes the Gitleaks result incomplete (exit 2). This follows `governance/TRIAGE_AND_REMEDIATION.md` §B and `SCANNER_STANDARDS.md`. The alternative is report-only: keep `complete=true` and only add a note. That keeps scans green for repos that commit a `.gitleaksignore`, but lets the target suppress findings without review. Marco decides which one to keep.
 - Whether Semgrep findings that now surface in previously ignored `tests/`/`vendor/` paths of onboarded repositories need a triage pass. They enter as pending candidates under the existing Stage B process.
+
+## Founder verdict round (2026-12-06)
+The founder approved this PR. The verdict asked for three things: resolve the review nits, complete the hosted scanner smoke, and run a targeted Stage B triage of newly surfaced candidates. Settled rulings are kept as they are. A target `.gitleaksignore` makes coverage incomplete, never clean. There is no remediation campaign and no autonomous remediation, and the existing disposition process is unchanged.
+
+### Nits response
+- **Native smoke for `.semgrepignore`, `dist/` and the target `.gitleaksignore` (fixed).** `scripts/scanner-smoke.py` changed in two ways.
+  - The positive target now commits a `.semgrepignore` that names every positive path (`patterns.py`, `tests/`, `vendor/`, `dist/`, `suppressed/`). It also holds a `dist/patterns.py` copy. All 5 files x 2 rules (10 Semgrep findings) must still be reported.
+  - A new native negative-path case adds a target whose `.gitleaksignore` suppresses its own dummy credential, using the absolute `file:rule:line` fingerprint. It requires CLI exit 2, `complete=false` in both the receipt and the report, an executed but incomplete Gitleaks status, the `.gitleaksignore` note, 0600 evidence and no dummy value in the terminal. Locally, Gitleaks native exit 0 with 0 findings confirmed that the suppression really takes effect, and the CLI still reported exit 2.
+  - Mutation checks on scratch copies: removing `--x-ignore-semgrepignore-files` alone makes the smoke fail with `Positive/negative fixture result mismatch`, because the `.semgrepignore` hides every Semgrep positive. Disabling the `.gitleaksignore` detection makes it fail with `Unexpected smoke command exit status`.
+- **`config_validated` vs completeness (fixed for Gitleaks).** In `run_gitleaks`, `config_validated=True` now means that the central profile loaded and the native run succeeded. `complete` stays `False` when a target `.gitleaksignore` is present. The unit test asserts both values. Aggregate completeness and the exit code depend only on `complete` (`reporting.py`, `cli.py`), so the fail-closed ruling still holds.
+  - The shared `_run` adapter was left unchanged on purpose. There, `config_validated` stays tied to `complete`, because a Semgrep run that reports errors cannot tell config errors from target parse errors.
+- **Local wrapper limitation.** No change was needed. The local smoke ran every native-fixture check, both `native-incomplete` cases and wrapper `success`. It then stopped at the known sandbox `rm` guard. The hosted smoke below is authoritative.
+- Local suite: `Ran 54 tests ... OK (skipped=1)`. With pinned Gitleaks on PATH, `tests.test_gitleaks_native` ran and passed. `validate-configs` and `selftest` passed.
+
+### Hosted scanner smoke
+Pending: the PR-scoped `Linux scanner smoke` run on this round's code head is recorded in the follow-up handoff commit.
+
+### Stage B triage of newly surfaced candidates
+Scope and method:
+- Read-only scans of clean local snapshots of the onboarded targets' `main`:
+  - `gaia-research/gaia-skill-tree` at `0e3320886ffd415de3abbc5340a34ca96dbc2d10`
+  - `gaia-research/gaia-skill-heaven` at `2d8530f3662fb515ee633a4d59ae4e23e95ccbad`
+  - this repository at `640b615`
+- Scanners were pinned and installed through `scripts/install-scanners.py` (SHA-256 verified): Gitleaks 8.30.1. Semgrep 1.184.0 ran from an isolated venv.
+- Each target was scanned twice with `gitleaks,semgrep-ce`: once with base adapter `02427a5` and once with this branch. Evidence keys were compared on `(scanner, rule, path, line)`.
+- Reports stayed in owner-only scratch outside every worktree. Only counts, rule names and directory groups appear here. No candidate payloads or secret values are recorded.
+
+What changed in scope:
+- Semgrep now scans **499** more files in Skill Tree (797 -> 1,296; 480 of them under `tests/`) and **202** more in Skill Heaven (603 -> 805; mostly `packages/*/test/`, plus `test/`).
+- Neither target contains `nosemgrep` or `gitleaks:allow` markers, `.semgrepignore` or a root `.gitleaksignore`. Every new candidate therefore comes from Semgrep's former default path ignores.
+- Gitleaks results were identical before and after the change. No candidate disappeared.
+- Semgrep coverage on both targets stays `complete=false` (exit 2) because of native parse errors. That is existing, disclosed partial coverage.
+- This repository: 0 candidates before and after, complete.
+
+**62 newly surfaced Semgrep candidates, 6 groups, all `pending_validation`:**
+
+|Group|Repo|Rule|Count|Location class|Proposed reading (not approved)|
+|---|---|---|---:|---|---|
+|T1|Skill Tree|`dynamic-regexp-construction`|10|`tests/*.js` assertions|Candidate, not a vulnerability. Patterns come from repository constants, fixtures and token lists in Node test assertions. No attacker-supplied pattern and no shipped path.|
+|T2|Skill Tree|`dom-xss-innerhtml`|5|`tests/*.js` mock mounts|Rule false positive. The writes go to plain test objects and a minimal fake DOM with constant strings, not to a browser DOM sink.|
+|T3|Skill Tree|`dangerous-exec-eval`|2|`tests/upstream_watcher/`|Genuine pattern, no boundary. One evaluates an AST-transformed workflow condition from repository YAML with empty builtins. The other executes a module from the repository's own `main` blob. Inputs are repository-controlled and run only in tests and CI, where a contributor who can change them can already change the tests.|
+|T4|Skill Tree|`subprocess-shell-true`|1|`tests/test_packaging.py`|Genuine pattern, no injection. The shell pipeline is a constant string with no interpolation.|
+|H1|Skill Heaven|`dynamic-regexp-construction`|41|`packages/core/test/fixtures/impeccable-skill/`|Duplicate class. This is a pinned older snapshot of the third-party impeccable skill, used as a census and door test fixture. 39 of 41 hit files that already carry the same rule in the previously reported `.agents/`, `.claude/` and `.github/skills/impeccable` copies, and 4 match an existing finding exactly. Several sites already escape input (`escapeRegExp`); others interpolate tag, attribute or token names read from local project files.|
+|H2|Skill Heaven|`dynamic-regexp-construction`|3|`packages/core/test/*.test.ts`, `test/*.test.ts`|Candidate, not a vulnerability. Patterns are digests, surface names or contract-schema patterns inside test assertions.|
+
+Stage B answers, by group (unknown stays null):
+- **Q1 genuine scanner observation:** yes for all groups, including T2: the rule matched as written, but the sink is not a DOM.
+- **Q2 reachable in a shipped or build-time context:** T1–T4 and H2 run only in the test suites and CI. They are build-time but not shipped. Skill Tree's `tests/` are outside the packaged CLI.
+  - H1's shipped status is **null**. Skill Heaven's root workspace is `private: true` and there is no npm publish workflow, but `packages/core` has no `files` allowlist. The same code in the repository-level impeccable copies is a separate, earlier pending finding.
+- **Q3 boundary and attacker influence:** none identified for T1–T4 and H2, where all inputs are repository-authored. H1 is null and belongs with the canonical impeccable copies (local project files the agent operates on).
+- **Q4 exploitation plausible:** not plausible for T1–T4 and H2 under realistic constraints. H1 is null, pending the canonical-copy review.
+- **Q5 mitigations:** T3 uses empty builtins and AST rewriting. Several H1 sites use escaping. No coverage evidence was collected beyond reading the code.
+- **Q6 duplicate:** H1 duplicates, in substance, the already-pending impeccable-copy findings. The canonical finding should be chosen by the human reviewer. The other groups are new, with repeated patterns grouped as shown.
+
+**Nothing newly surfaced is an actual vulnerability on current evidence.** Two groups are null rather than cleared: H1's shipping status and its canonical impeccable-copy reachability.
+
+Where the dispositions are recorded:
+- `registry/dispositions.json` is unchanged and still empty.
+- `docs/TRIAGE_RECORDS.md` and `governance/TRIAGE_AND_REMEDIATION.md` require an attributable human reviewer, evidence references and an expiry for each entry. An agent may prepare a review entry, but may not approve one, and no reviewer identity or approval may be invented.
+- The readings above are therefore proposals in the existing vocabulary. T1, T3, T4 and H2 are candidates for `test_fixture_excluded`. T2 is a candidate for `false_positive`. H1 is a candidate for `duplicate_of` the canonical impeccable-copy finding, with its disposition left to that review.
+- Per-finding review-entry drafts are kept only in owner-only local scratch, outside every worktree, for a human reviewer: 62 entries, each with the canonical `GSEC-*` finding ID, the full evidence SHA-256 and the clean source commit.
+- Nothing was fixed, filed or dismissed in any other repository. No GitHub alert state was touched.
