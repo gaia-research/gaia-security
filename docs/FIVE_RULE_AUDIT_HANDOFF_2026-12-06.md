@@ -99,7 +99,17 @@ The founder approved this PR. The verdict asked for three things: resolve the re
 - Local suite: `Ran 54 tests ... OK (skipped=1)`. With pinned Gitleaks on PATH, `tests.test_gitleaks_native` ran and passed. `validate-configs` and `selftest` passed.
 
 ### Hosted scanner smoke
-Pending: the PR-scoped `Linux scanner smoke` run on this round's code head is recorded in the follow-up handoff commit.
+- Code head: `1bdbd9bb7a201f5a9b807df2fd04998eb52f3b0c`. The PR-scoped workflow was triggered by the `scripts/scanner-smoke.py` change, so no manual dispatch was needed.
+- **[Linux scanner smoke run 47670819552](https://github.com/gaia-research/gaia-security/actions/runs/47670819552): SUCCESS** (job `smoke / scan`).
+  - Runner: hosted `ubuntu-26.04`.
+  - Scanners: the real installer SHA-256-verified Gitleaks 8.30.1, OSV-Scanner 2.7.0 and Trivy 0.76.2, and `semgrep==1.184.0` was installed.
+  - Native fixtures: all 8 passed. Positives: Gitleaks 2, OSV 12, Trivy 1, Semgrep 10 (`.semgrepignore`, `dist/`, `tests/`, `vendor/` and `nosemgrep` all still reported). Every negative returned 0.
+  - New `native-incomplete` Gitleaks `target-gitleaksignore` case: exit 2, native 0, 0 findings, `complete=false`.
+  - Semgrep invalid-config case: native 7, exit 2.
+  - All four `restricted-wrapper` cases passed (success 0; missing, failure and malformed 2) with `cleanup:true`, followed by `smoke-scratch-cleanup` and the wrapper cleanup receipt.
+  - The native Gitleaks unittest ran (1 test). The artifact API returned `total_count=0`.
+- **[Foundation checks run 47670819492](https://github.com/gaia-research/gaia-security/actions/runs/47670819492): SUCCESS**, `Ran 54 tests ... OK (skipped=1)`.
+- The only commit after this code head records these results in this handoff. That docs-only change is outside the smoke path filter.
 
 ### Stage B triage of newly surfaced candidates
 Scope and method:
