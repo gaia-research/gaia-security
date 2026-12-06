@@ -109,7 +109,7 @@ The founder approved this PR. The verdict asked for three things: resolve the re
   - All four `restricted-wrapper` cases passed (success 0; missing, failure and malformed 2) with `cleanup:true`, followed by `smoke-scratch-cleanup` and the wrapper cleanup receipt.
   - The native Gitleaks unittest ran (1 test). The artifact API returned `total_count=0`.
 - **[Foundation checks run 47670819492](https://github.com/gaia-research/gaia-security/actions/runs/47670819492): SUCCESS**, `Ran 54 tests ... OK (skipped=1)`.
-- The only commit after this code head records these results in this handoff. That docs-only change is outside the smoke path filter.
+- The later commits only record these results in this handoff. GitHub checks the `pull_request` path filter against the whole PR diff, so the smoke also re-runs on those docs-only heads. [Run 47670977952](https://github.com/gaia-research/gaia-security/actions/runs/47670977952) on `0c88d85` succeeded with the same 15 check receipts.
 
 ### Stage B triage of newly surfaced candidates
 Scope and method:
