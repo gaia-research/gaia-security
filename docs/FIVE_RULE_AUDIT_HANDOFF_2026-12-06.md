@@ -14,7 +14,7 @@ Independent review: pending (separate reviewer, recorded by campaign lead).
 ## Implementation
 - `src/gaia_security/scanners.py`
   - `run_semgrep` adds `--disable-nosem` and `--x-ignore-semgrepignore-files`. The second flag is marked `[INTERNAL]`/experimental by Semgrep. A code comment ties it to the pinned 1.184.0 and says to re-verify it on any pin change. It also disables Semgrep's built-in default ignore list (`tests/`, `vendor/`, `dist/`, nested `test/`, ...).
-  - `run_gitleaks` adds `--ignore-gitleaks-allow`. Gitleaks 8.30.1 always loads `<source>/.gitleaksignore` and has no opt-out. So when the target root contains one (`os.path.lexists`, which also catches symlinks), the scan still runs and its findings are still returned. But the status stays `complete=False` / `config_validated=False`, with the note `Target-controlled .gitleaksignore present; suppression is not governed: incomplete coverage`. `gaia_security scan` therefore exits 2. Nested `.gitleaksignore` files were checked natively and are not loaded by 8.30.1.
+  - `run_gitleaks` adds `--ignore-gitleaks-allow`. Gitleaks 8.30.1 always loads `<source>/.gitleaksignore` and has no opt-out. So when the target root contains one (`os.path.lexists`, which also catches symlinks), the scan still runs and its findings are still returned. But the status stays `complete=False`, with the note `Target-controlled .gitleaksignore present; suppression is not governed: incomplete coverage`. `config_validated=True`, because the central profile loaded and the native run succeeded (see the Nits response below). Aggregate completeness and the exit code depend only on `complete`, so `gaia_security scan` exits 2. Nested `.gitleaksignore` files were checked natively and are not loaded by 8.30.1.
 - `src/gaia_security/registry.py`: `validate_gitleaks_config` rejects any `[[rules]]` entry that carries `keywords`. The message points at the regex-coverage reason.
 - `tests/test_scanners_and_profiles.py`: three new tests.
   - Argv flags for both adapters.
@@ -112,47 +112,83 @@ The founder approved this PR. The verdict asked for three things: resolve the re
 - The later commits only record these results in this handoff. GitHub checks the `pull_request` path filter against the whole PR diff, so the smoke also re-runs on those docs-only heads. [Run 47670977952](https://github.com/gaia-research/gaia-security/actions/runs/47670977952) on `0c88d85` succeeded with the same 15 check receipts.
 
 ### Stage B triage of newly surfaced candidates
-Scope and method:
+**Correction (2026-12-06, after independent review).** An earlier version of this section reported 62 newly surfaced candidates in 6 groups. That was wrong for Skill Heaven. Its adapter reports were degraded: they held 160 and 204 Semgrep evidences instead of 319 and 406, most likely because the scans ran concurrently. That round missed 43 candidates, all in one fixture file, including a whole rule group (`dom-xss-innerhtml`) for Skill Heaven. The scans below were re-run strictly one at a time, each run twice. Both runs gave identical results. Skill Tree is unchanged (18).
+
+Scope:
 - Read-only scans of clean local snapshots of the onboarded targets' `main`:
   - `gaia-research/gaia-skill-tree` at `0e3320886ffd415de3abbc5340a34ca96dbc2d10`
   - `gaia-research/gaia-skill-heaven` at `2d8530f3662fb515ee633a4d59ae4e23e95ccbad`
-  - this repository at `640b615`
-- Scanners were pinned and installed through `scripts/install-scanners.py` (SHA-256 verified): Gitleaks 8.30.1. Semgrep 1.184.0 ran from an isolated venv.
-- Each target was scanned twice with `gitleaks,semgrep-ce`: once with base adapter `02427a5` and once with this branch. Evidence keys were compared on `(scanner, rule, path, line)`.
-- Reports stayed in owner-only scratch outside every worktree. Only counts, rule names and directory groups appear here. No candidate payloads or secret values are recorded.
+- Scanners: Gitleaks 8.30.1, freshly installed with `scripts/install-scanners.py` (release-asset SHA-256 verified), and `semgrep==1.184.0`, freshly pip-installed into a new isolated venv.
+- Adapter code: base `02427a5` (default branch) and this branch, each taken with `git archive` into a separate directory. The Semgrep profile is byte-identical in both.
+- Reports stayed in owner-only scratch (umask 077) outside every worktree. This section records only counts, rule names, directories and file names. No candidate payloads or secret values are recorded.
 
-What changed in scope:
-- Semgrep now scans **499** more files in Skill Tree (797 -> 1,296; 480 of them under `tests/`) and **202** more in Skill Heaven (603 -> 805; mostly `packages/*/test/`, plus `test/`).
-- Neither target contains `nosemgrep` or `gitleaks:allow` markers, `.semgrepignore` or a root `.gitleaksignore`. Every new candidate therefore comes from Semgrep's former default path ignores.
-- Gitleaks results were identical before and after the change. No candidate disappeared.
-- Semgrep coverage on both targets stays `complete=false` (exit 2) because of native parse errors. That is existing, disclosed partial coverage.
-- This repository: 0 candidates before and after, complete.
+Method (reproducible):
+1. Clone each target from a local clone with `--no-checkout`, then check out the pinned commit. `git status --short` must be empty.
+2. For each code snapshot (`base`, `head`) and each target, run one scan at a time, never in parallel:
+   ```bash
+   umask 077; export PATH=<tools>:<semgrep-venv>/bin:$PATH TMPDIR=<per-run scratch>
+   cd <code snapshot> && GAIA_SECURITY_ROOT=$PWD PYTHONPATH=$PWD/src python3 -m gaia_security scan \
+     --repo gaia-research/<target> --path <target snapshot> --scanners gitleaks,semgrep-ce \
+     --output-json <scratch>/<code>-<target>.json
+   ```
+   Every run exits 2. That is Semgrep `complete=false` from existing `PartialParsing` errors; Gitleaks is `complete=true` in all runs.
+3. Compare evidence keys `(scanner, rule_id, file_path, line_start)` as multisets: newly surfaced = head − base, removed = base − head.
+   ```python
+   import json, collections
+   def keys(p):
+       d = json.load(open(p))
+       return collections.Counter((e['scanner'], e['rule_id'], e['file_path'], e['line_start'])
+                                  for f in d['findings'] for e in f['evidences'])
+   new = keys('head-<target>.json') - keys('base-<target>.json')
+   ```
+4. Cross-check: run `semgrep scan --metrics=off --disable-version-check [--disable-nosem --x-ignore-semgrepignore-files] --config profiles/semgrep/gaia-security.yml --json <target>` directly on each target. Do this without the two new flags (base) and with them (head), and count `paths.scanned` and `results`.
+5. Map each new evidence key to its head-report finding, then compute its evidence digest with `gaia_security.contracts.evidence_digest` (see `docs/TRIAGE_RECORDS.md` §3).
 
-**62 newly surfaced Semgrep candidates, 6 groups, all `pending_validation`:**
+Reconciliation:
+
+|Target|Semgrep files scanned (base → head)|Semgrep evidences (base → head)|Newly surfaced|Removed|Gitleaks evidences (base = head)|
+|---|---:|---:|---:|---:|---:|
+|Skill Tree|797 → 1,296 (+499; 480 under `tests/`)|331 → 349|**18**|0|181|
+|Skill Heaven|603 → 805 (+202; mostly `packages/*/test/` and `test/`)|319 → 406|**87**|0|188|
+|**Total**| | |**105**|0| |
+
+- Direct Semgrep runs reproduce the same scanned-file and result counts. No previously reported evidence disappeared, and every newly surfaced evidence is a Semgrep candidate.
+- Each newly surfaced evidence forms its own finding. That gives 105 new canonical `GSEC-*` IDs; none existed in the base report, and none mixes old and new evidence.
+- Neither target contains `nosemgrep` or `gitleaks:allow` markers, a `.semgrepignore` or a root `.gitleaksignore`. Every new candidate therefore comes from Semgrep's former default path ignores.
+- Semgrep coverage on both targets stays `complete=false` (exit 2) because of native parse errors. That is existing, disclosed partial coverage, and candidates in unparsed regions are unknown.
+
+Per rule: Skill Tree `dynamic-regexp-construction` 10, `dom-xss-innerhtml` 5, `dangerous-exec-eval` 2, `subprocess-shell-true` 1 (= 18). Skill Heaven `dynamic-regexp-construction` 45, `dom-xss-innerhtml` 42 (= 87).
+
+**105 newly surfaced Semgrep candidates, 7 groups, all `pending_validation`:**
 
 |Group|Repo|Rule|Count|Location class|Proposed reading (not approved)|
 |---|---|---|---:|---|---|
-|T1|Skill Tree|`dynamic-regexp-construction`|10|`tests/*.js` assertions|Candidate, not a vulnerability. Patterns come from repository constants, fixtures and token lists in Node test assertions. No attacker-supplied pattern and no shipped path.|
-|T2|Skill Tree|`dom-xss-innerhtml`|5|`tests/*.js` mock mounts|Rule false positive. The writes go to plain test objects and a minimal fake DOM with constant strings, not to a browser DOM sink.|
+|T1|Skill Tree|`dynamic-regexp-construction`|10|`tests/test_trust_lifecycle.js` (9), `tests/test_evidence_provenance.js` (1): assertions|Candidate, not a vulnerability. Patterns come from repository constants, fixtures and token lists in Node test assertions. No attacker-supplied pattern and no shipped path.|
+|T2|Skill Tree|`dom-xss-innerhtml`|5|`tests/test_trust_lifecycle.js` (4), `tests/test_challenge_surfaces.js` (1): mock mounts|Rule false positive. The writes go to plain test objects and a minimal fake DOM with constant strings, not to a browser DOM sink.|
 |T3|Skill Tree|`dangerous-exec-eval`|2|`tests/upstream_watcher/`|Genuine pattern, no boundary. One evaluates an AST-transformed workflow condition from repository YAML with empty builtins. The other executes a module from the repository's own `main` blob. Inputs are repository-controlled and run only in tests and CI, where a contributor who can change them can already change the tests.|
 |T4|Skill Tree|`subprocess-shell-true`|1|`tests/test_packaging.py`|Genuine pattern, no injection. The shell pipeline is a constant string with no interpolation.|
-|H1|Skill Heaven|`dynamic-regexp-construction`|41|`packages/core/test/fixtures/impeccable-skill/`|Duplicate class. This is a pinned older snapshot of the third-party impeccable skill, used as a census and door test fixture. 39 of 41 hit files that already carry the same rule in the previously reported `.agents/`, `.claude/` and `.github/skills/impeccable` copies, and 4 match an existing finding exactly. Several sites already escape input (`escapeRegExp`); others interpolate tag, attribute or token names read from local project files.|
-|H2|Skill Heaven|`dynamic-regexp-construction`|3|`packages/core/test/*.test.ts`, `test/*.test.ts`|Candidate, not a vulnerability. Patterns are digests, surface names or contract-schema patterns inside test assertions.|
+|H1|Skill Heaven|`dynamic-regexp-construction`|42|`packages/core/test/fixtures/impeccable-skill/scripts/` (20 files, including 1 in `live-browser.js`)|Duplicate class. This is a pinned older snapshot of the third-party impeccable skill, used as a census and door test fixture. 41 of 42 share rule and file with the previously reported `.agents/`, `.claude/` and `.github/skills/impeccable` copies. 40 of 42 have a matched source line identical to one already reported there, and 4 match an existing finding's line exactly. The other two use constants only: `context-signals.mjs` (keys are literals in the same function; no canonical counterpart) and an `escapeRegExp`-wrapped constant in `live/sveltekit-adapter.mjs`. Several other sites also escape input; the rest interpolate tag, attribute or token names read from local project files.|
+|H2|Skill Heaven|`dynamic-regexp-construction`|3|`packages/core/test/*.test.ts` (2), `test/agent-plugin.test.ts` (1)|Candidate, not a vulnerability. Patterns are digests, surface names or contract-schema patterns inside test assertions.|
+|H3|Skill Heaven|`dom-xss-innerhtml`|42|`packages/core/test/fixtures/impeccable-skill/scripts/live-browser.js`|Duplicate class, same fixture as H1. All 42 share rule and file with the canonical impeccable copies. 40 of 42 have an identical matched line already reported there; the other 2 assign constant literal strings. Sub-readings: **H3a, 27:** empty clears, constant icon/SVG markup or literals, and one icon lookup in a map filled from the skill's own command vocabulary, which the skill serializes into the page together with the script. Rule false positives on their own. **H3b, 8:** interpolation wrapped in `escapeHtml`, `cssSafe` or a numeric length. Mitigated. **H3c, 7:** HTML from local project data in the dev-only live overlay: a round-trip of the page's own `innerHTML`, component HTML from the project's design files rendered into a shadow root, and `DESIGN.md` text through the escape-first `inlineMd`/`renderMarkdown` helpers, whose link `href` does not restrict URL schemes. The design data is fetched from the skill's token-gated localhost server. Reachability and boundary are **null** and follow the canonical-copy review.|
+
+Count check: T 10+5+2+1 = 18. H 42+3+42 = 87. H3a+H3b+H3c = 27+8+7 = 42. Total 105. Every newly surfaced candidate belongs to exactly one group; the grouping script stops on any candidate it cannot place.
 
 Stage B answers, by group (unknown stays null):
-- **Q1 genuine scanner observation:** yes for all groups, including T2: the rule matched as written, but the sink is not a DOM.
+- **Q1 genuine scanner observation:** yes for all groups. The rule matched as written. For T2 and H3a the sink is not a DOM or the value is constant.
 - **Q2 reachable in a shipped or build-time context:** T1–T4 and H2 run only in the test suites and CI. They are build-time but not shipped. Skill Tree's `tests/` are outside the packaged CLI.
-  - H1's shipped status is **null**. Skill Heaven's root workspace is `private: true` and there is no npm publish workflow, but `packages/core` has no `files` allowlist. The same code in the repository-level impeccable copies is a separate, earlier pending finding.
-- **Q3 boundary and attacker influence:** none identified for T1–T4 and H2, where all inputs are repository-authored. H1 is null and belongs with the canonical impeccable copies (local project files the agent operates on).
-- **Q4 exploitation plausible:** not plausible for T1–T4 and H2 under realistic constraints. H1 is null, pending the canonical-copy review.
-- **Q5 mitigations:** T3 uses empty builtins and AST rewriting. Several H1 sites use escaping. No coverage evidence was collected beyond reading the code.
-- **Q6 duplicate:** H1 duplicates, in substance, the already-pending impeccable-copy findings. The canonical finding should be chosen by the human reviewer. The other groups are new, with repeated patterns grouped as shown.
+  - H1 and H3 shipped status is **null**. The fixture tree is resolved, copied and measured as a skill by Skill Heaven tests. I found no test that executes its scripts, but did not trace this exhaustively. Skill Heaven's root workspace is `private: true` and there is no npm publish workflow, but `packages/core` has no `files` allowlist. The same code in the repository-level impeccable copies is a separate, earlier pending finding set.
+- **Q3 boundary and attacker influence:** none identified for T1–T4, H2, H3a and H3b. Their inputs are repository-authored constants or escaped. H1 and H3c are null. Their data comes from local project files (`DESIGN.md`, the design sidecar, the page under edit) in the developer's own dev-only overlay, so changing it already requires write access to that project. They belong with the canonical impeccable copies.
+- **Q4 exploitation plausible:** not plausible for T1–T4, H2, H3a and H3b under realistic constraints. H1 and H3c are null, pending the canonical-copy review.
+- **Q5 mitigations:** T3 uses empty builtins and AST rewriting. H3b and several H1 sites escape input. `inlineMd` escapes before reinserting tags, but it does not check link schemes. No coverage evidence was collected beyond reading the code.
+- **Q6 duplicate:** in substance, 41 of 42 H1 and 42 of 42 H3 candidates duplicate the already-pending impeccable-copy findings: 83 of 84 fixture candidates. The canonical finding should be chosen by the human reviewer. The other groups are new, with repeated patterns grouped as shown.
 
-**Nothing newly surfaced is an actual vulnerability on current evidence.** Two groups are null rather than cleared: H1's shipping status and its canonical impeccable-copy reachability.
+**Nothing newly surfaced is an actual vulnerability on current evidence.** These are candidates, not confirmed vulnerabilities. Three readings stay null rather than cleared: H1 and H3 shipping status, and H1/H3c reachability, which follow the canonical impeccable-copy review. The unrestricted link scheme in `inlineMd` is a hardening observation that belongs to that upstream third-party code. Under the founder ruling it is not remediated here.
 
 Where the dispositions are recorded:
-- `registry/dispositions.json` is unchanged and still empty.
-- `docs/TRIAGE_RECORDS.md` and `governance/TRIAGE_AND_REMEDIATION.md` require an attributable human reviewer, evidence references and an expiry for each entry. An agent may prepare a review entry, but may not approve one, and no reviewer identity or approval may be invented.
-- The readings above are therefore proposals in the existing vocabulary. T1, T3, T4 and H2 are candidates for `test_fixture_excluded`. T2 is a candidate for `false_positive`. H1 is a candidate for `duplicate_of` the canonical impeccable-copy finding, with its disposition left to that review.
-- Per-finding review-entry drafts are kept only in owner-only local scratch, outside every worktree, for a human reviewer: 62 entries, each with the canonical `GSEC-*` finding ID, the full evidence SHA-256 and the clean source commit.
+- `registry/dispositions.json` is unchanged and still empty. It is the existing disposition location, and its entries are approvals. `schemas/dispositions.schema.json`, `docs/TRIAGE_RECORDS.md` and `governance/TRIAGE_AND_REMEDIATION.md` require an attributable human reviewer, evidence references, a `disposition_id` and an expiry for each entry. An agent may prepare a review entry, but may not approve one, and no reviewer identity, approval or date may be invented. The founder ruling keeps that process unchanged.
+- The readings above are therefore proposals in the existing vocabulary:
+  - T1, T3, T4 and H2 (16) are candidates for `test_fixture_excluded`.
+  - T2 (5) is a candidate for `false_positive`.
+  - H1 and H3 (84) are candidates for `duplicate_of` the canonical impeccable-copy findings. Their disposition is left to that review.
+- Per-finding review-entry drafts are kept only in owner-only local scratch, outside every worktree, for a human reviewer: **105 entries**, one per newly surfaced finding. Each holds the canonical `GSEC-*` finding ID, the full evidence SHA-256, the clean source commit, the group/sub-group, the proposed disposition and, for fixture entries, candidate `duplicate_of` IDs, which 83 of 84 have. `reviewer`, `expires_at` and `disposition_id` are null.
 - Nothing was fixed, filed or dismissed in any other repository. No GitHub alert state was touched.
