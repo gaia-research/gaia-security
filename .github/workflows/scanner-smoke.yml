@@ -7,10 +7,12 @@ on:
     paths:
       - '.github/workflows/manual-comprehensive-scan.yml'
       - '.github/workflows/scanner-smoke.yml'
+      - 'profiles/**'
       - 'scripts/install-scanners.py'
       - 'scripts/scanner-smoke.py'
       - 'scripts/run-restricted-scan.sh'
       - 'src/gaia_security/scanners.py'
+      - 'tests/test_gitleaks_native.py'
       - 'tests/test_scanner_environment.py'
 
 permissions:

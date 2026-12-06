@@ -74,7 +74,12 @@ jobs:
         if: ${{ inputs.validate_fixtures == true }}
         env:
           GAIA_SECURITY_ROOT: ${{ github.workspace }}/governance
-        run: python3 governance/scripts/scanner-smoke.py
+          PYTHONPATH: ${{ github.workspace }}/governance/src
+        # The smoke script requires gitleaks on PATH, so the native profile
+        # regression below runs (it is skipped only when gitleaks is absent).
+        run: |
+          python3 governance/scripts/scanner-smoke.py
+          cd governance && python3 -m unittest -v tests.test_gitleaks_native
       - name: Execute requested scanners (no API secrets passed)
         env:
           PYTHONPATH: governance/src

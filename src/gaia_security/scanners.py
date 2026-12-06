@@ -151,7 +151,12 @@ class ScannerRunner:
             if not status.available:
                 status.notes = 'Binary unavailable'
                 return status, []
-            args = ['dir', str(self.target_path), '--config', str(config), '--report-format','json', '--report-path', str(out), '--no-banner', '--redact=100']
+            # The target must not suppress its own findings: ignore inline
+            # gitleaks:allow markers. Gitleaks 8.30.1 always loads
+            # <source>/.gitleaksignore with no opt-out, so its presence makes
+            # the result ungoverned and therefore incomplete (fail closed).
+            args = ['dir', str(self.target_path), '--config', str(config), '--report-format','json', '--report-path', str(out), '--no-banner', '--redact=100', '--ignore-gitleaks-allow']
+            target_ignore = os.path.lexists(self.target_path / '.gitleaksignore')
             # --redact also redacts report secrets; fingerprints then identify the redacted
             # record/location, not usable credentials. Never claim secret-value identity.
             def report_parser(data):
@@ -171,8 +176,14 @@ class ScannerRunner:
                 evidence = report_parser(None)
                 if bool(evidence) != (result.returncode == 1):
                     raise ValueError('Contradictory Gitleaks exit/report')
-                status.complete = status.config_validated = True
                 status.findings_count = len(evidence)
+                # config_validated means the central profile loaded and the
+                # native run succeeded; completeness is judged separately.
+                status.config_validated = True
+                if target_ignore:
+                    status.notes = 'Target-controlled .gitleaksignore present; suppression is not governed: incomplete coverage'
+                else:
+                    status.complete = True
                 return status, evidence
             except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired):
                 status.notes = 'Scanner/report failure; incomplete coverage'
@@ -206,7 +217,13 @@ class ScannerRunner:
         def parse(data):
             return [EvidenceRecord('semgrep-ce',x['check_id'],severity(x.get('extra',{}).get('severity')),safe_path(x['path'],self.target_path),
                 x.get('start',{}).get('line',1), x.get('end',{}).get('line',1),message='Semgrep pattern candidate') for x in data.get('results',[])]
-        return self._run('semgrep-ce','semgrep',['scan','--metrics=off','--disable-version-check','--config',str(cfg),'--json',str(self.target_path)],parse,cfg)
+        # Target-controlled suppressions are not honored: ignore inline nosemgrep
+        # markers, committed .semgrepignore files and Semgrep's built-in default
+        # ignore list (tests/, vendor/, dist/, ...). --x-ignore-semgrepignore-files
+        # is an experimental [INTERNAL] flag verified on the pinned 1.184.0;
+        # re-verify it whenever the Semgrep pin changes.
+        return self._run('semgrep-ce','semgrep',['scan','--metrics=off','--disable-version-check','--disable-nosem','--x-ignore-semgrepignore-files',
+            '--config',str(cfg),'--json',str(self.target_path)],parse,cfg)
 
     def ingest_github_api_alerts(self, api_alerts_override=None):
         statuses, records = [], []

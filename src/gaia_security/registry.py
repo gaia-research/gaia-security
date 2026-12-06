@@ -39,6 +39,10 @@ def validate_gitleaks_config(path: Path) -> tuple[bool, str]:
         data = tomllib.loads(path.read_text())
         assert data.get('extend', {}).get('useDefault') is True
         assert not data.get('allowlist'), 'Global allowlists require explicit review; not allowed in baseline'
+        for rule in data.get('rules', []):
+            # Gitleaks skips a rule unless a keyword occurs in the fragment, so a
+            # partial list silently drops regex-accepted spellings (f1a7069).
+            assert 'keywords' not in rule, f"Rule {rule.get('id', '?')} has keywords: a prefilter must cover every regex spelling; not allowed in baseline"
         return True, 'TOML syntax and baseline invariants; native execution still required'
     except Exception as exc:
         return False, str(exc)
