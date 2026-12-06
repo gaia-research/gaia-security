@@ -24,10 +24,15 @@ class NativeProfileTests(unittest.TestCase):
                 expected[rule]+=1
         with TemporaryDirectory(prefix='gaia-profile-fixture-') as tmp:
             target=Path(tmp)/'input';target.mkdir()
-            (target/'synthetic.txt').write_text('\n'.join(lines)+'\n')
+            # One spelling per file: keyword prefiltering is per fragment, so a
+            # single shared file lets one listed keyword enable every line.
+            for index,line in enumerate(lines):
+                (target/f'synthetic-{index:03d}.txt').write_text(line+'\n')
             out=Path(tmp)/'report.json'
             result=subprocess.run(['gitleaks','dir',str(target),'--config',str(find_repo_root()/'profiles/gitleaks/gitleaks.toml'),'--report-format','json','--report-path',str(out),'--redact','--no-banner'],capture_output=True,text=True,timeout=60)
             self.assertEqual(result.returncode,1)
             records=json.loads(out.read_text())
+            self.assertEqual(expected,{'gaia-mcp-bearer-token':54,'gaia-jwt-session-token':36})
             for rule,count in expected.items():
                 self.assertEqual(sum(r['RuleID']==rule for r in records),count)
+            self.assertEqual(len({r['File'] for r in records if r['RuleID'] in expected}),len(lines))

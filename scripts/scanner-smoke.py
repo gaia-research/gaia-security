@@ -59,7 +59,16 @@ def validate():
         dummy=hashlib.sha256(b'gaia-native-smoke-dummy-not-a-credential').hexdigest()
         (positive/'credential.txt').write_text('gaia_mcp_key = '+repr(dummy)+'\n')
         (negative/'credential.txt').write_text('gaia_mcp_key = "short-placeholder"\n')
-        (positive/'patterns.py').write_text('import pickle\nimport subprocess\npickle.loads(payload)\nsubprocess.run(command, shell=True)\n')
+        sast='import pickle\nimport subprocess\npickle.loads(payload)\nsubprocess.run(command, shell=True)\n'
+        (positive/'patterns.py').write_text(sast)
+        # Target-controlled suppressions must not hide positives: copies in
+        # paths Semgrep ignores by default, plus inline-suppressed variants.
+        for directory in ('tests','vendor','suppressed'):(positive/directory).mkdir(mode=0o700)
+        (positive/'tests/patterns.py').write_text(sast)
+        (positive/'vendor/patterns.py').write_text(sast)
+        (positive/'suppressed/patterns.py').write_text(sast.replace('payload)','payload)  # nosemgrep').replace('shell=True)','shell=True)  # nosemgrep'))
+        allowed=hashlib.sha256(b'gaia-native-smoke-inline-allow-not-a-credential').hexdigest()
+        (positive/'suppressed/credential.txt').write_text('gaia_mcp_key = '+repr(allowed)+'  # gitleaks:allow\n')
         (negative/'patterns.py').write_text('import json\nimport subprocess\njson.loads(payload)\nsubprocess.run(["echo", "safe"], shell=False)\n')
         (positive/'requirements.txt').write_text('urllib3==1.26.0\n')
         # Use a real resolvable, pinned advisory-negative package. Nonexistent
@@ -82,14 +91,17 @@ def validate():
                 require(bool(data['findings'])==(label=='positive'),'Positive/negative fixture result mismatch')
                 records=[e for finding in data['findings'] for e in finding['evidences']]
                 if label=='positive':
-                    if scanner=='gitleaks':require(any(e['rule_id']=='gaia-mcp-bearer-token' for e in records),'Custom token fixture not found')
+                    if scanner=='gitleaks':
+                        for path in ('credential.txt','suppressed/credential.txt'):
+                            require(any(e['rule_id']=='gaia-mcp-bearer-token' and e['file_path']==path for e in records),'Custom token fixture not found')
                     if scanner=='osv-scanner':require(any(e['package_name']=='urllib3' for e in records),'Dependency fixture not found')
                     if scanner=='trivy':require(any(e['rule_id']=='DS-0002' for e in records),'Root-user fixture not found')
                     if scanner=='semgrep-ce':
-                        for rule in ('gaia.python.unsafe-pickle-deserialization','gaia.python.subprocess-shell-true'):
-                            require(any(e['rule_id'].endswith(rule) for e in records),'SAST fixture not found')
+                        for path in ('patterns.py','tests/patterns.py','vendor/patterns.py','suppressed/patterns.py'):
+                            for rule in ('gaia.python.unsafe-pickle-deserialization','gaia.python.subprocess-shell-true'):
+                                require(any(e['rule_id'].endswith(rule) and e['file_path']==path for e in records),'SAST fixture not found')
                 for path in (report,markdown):require(stat.S_IMODE(path.stat().st_mode)==0o600,'Evidence permissions not restricted')
-                require(dummy not in result.stdout and dummy not in result.stderr,'Dummy credential reached terminal output')
+                require(all(d not in result.stdout and d not in result.stderr for d in (dummy,allowed)),'Dummy credential reached terminal output')
                 require(not list(native_tmp.glob('gaia-sec-*')),'Gitleaks temporary evidence not removed')
                 print(json.dumps({'check':'native-fixture','scanner':scanner,'case':label,'complete':True,'findings':len(data['findings'])}))
         # Force a real native configuration failure, not a fake executable.
